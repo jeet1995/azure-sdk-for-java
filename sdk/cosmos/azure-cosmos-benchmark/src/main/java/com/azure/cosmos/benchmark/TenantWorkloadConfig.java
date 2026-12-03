@@ -4,13 +4,16 @@
 package com.azure.cosmos.benchmark;
 
 import com.azure.core.credential.TokenCredential;
+import com.azure.identity.ManagedIdentityCredentialBuilder;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.azure.identity.DefaultAzureCredentialBuilder;
+import java.io.UnsupportedEncodingException;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 
 /**
  * Fully-resolved configuration for a single tenant workload.
@@ -98,18 +101,32 @@ public class TenantWorkloadConfig extends TenantDefaultConfig {
     public MeterRegistry getCosmosMicrometerRegistry() { return cosmosMicrometerRegistry; }
 
     /**
-     * Builds a TokenCredential for managed identity authentication.
+     * Builds a credential that authenticates only with managed identity and logs token sizes.
+     *
+     * @return the managed identity credential with token size logging
      */
     public TokenCredential buildTokenCredential() {
-        String loginEndpoint = aadLoginEndpoint != null ? aadLoginEndpoint : Configuration.getAadLoginUri();
-        String tenantId = aadTenantId != null ? aadTenantId : Configuration.getAadTenantId();
         String clientId = aadManagedIdentityClientId != null ? aadManagedIdentityClientId : Configuration.getAadManagedIdentityId();
 
-        return new DefaultAzureCredentialBuilder()
-            .managedIdentityClientId(clientId)
-            .authorityHost(loginEndpoint)
-            .tenantId(tenantId)
-            .build();
+        return withTokenSizeLogging(new ManagedIdentityCredentialBuilder()
+            .clientId(clientId)
+            .build());
+    }
+
+    TokenCredential withTokenSizeLogging(TokenCredential credential) {
+        return request -> credential.getToken(request).doOnNext(accessToken -> {
+            if (logger.isInfoEnabled()) {
+                String token = accessToken.getToken();
+                try {
+                    // Match AadTokenAuthorizationHelper; the URL-encoded value is ASCII.
+                    int headerBytes = URLEncoder.encode("type=aad&ver=1.0&sig=" + token, "UTF-8").length();
+                    logger.info("AAD token sizes for tenant {}: tokenBytes={}, authorizationHeaderValueBytes={}",
+                        id, token.getBytes(StandardCharsets.UTF_8).length, headerBytes);
+                } catch (UnsupportedEncodingException e) {
+                    throw new IllegalStateException("Failed to encode authorization token for size measurement.", e);
+                }
+            }
+        });
     }
 
     // ======== Setters ========
